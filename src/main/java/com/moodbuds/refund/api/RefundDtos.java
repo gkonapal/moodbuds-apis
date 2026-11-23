@@ -13,7 +13,7 @@ public final class RefundDtos {
     public enum MockRefundOutcome { SUCCESS, FAILED }
 
     public record InitiateRefundRequest(@NotNull RefundSpeed speed) {
-        public InitiateRefundRequest { speed = speed == null ? RefundSpeed.OPTIMUM : speed; }
+        public InitiateRefundRequest { speed = speed == null ? RefundSpeed.NORMAL : speed; }
     }
 
     public record MockRefundRequest(@NotNull MockRefundOutcome outcome) {}

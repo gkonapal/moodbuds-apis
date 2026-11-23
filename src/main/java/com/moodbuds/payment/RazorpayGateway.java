@@ -8,6 +8,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.moodbuds.common.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,10 +16,12 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 
 @Component
 public class RazorpayGateway {
     private static final Logger log = LoggerFactory.getLogger(RazorpayGateway.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
     private final RazorpayProperties properties;
     private final RestClient.Builder restClientBuilder;
     private final Map<String, ProviderOrder> mockOrders = new ConcurrentHashMap<>();
@@ -96,7 +99,7 @@ public class RazorpayGateway {
         body.put("speed", speed.toLowerCase(java.util.Locale.ROOT));
         body.put("receipt", receipt);
         body.put("notes", Map.of("moodbuds_refund_receipt", receipt, "reason", reason));
-        JsonNode response = call(() -> client().post().uri("/v1/payments/{id}/refund", paymentId)
+        JsonNode response = refundCall(() -> client().post().uri("/v1/payments/{id}/refund", paymentId)
                 .header("X-Refund-Idempotency", idempotencyKey).body(body)
                 .retrieve().body(JsonNode.class));
         return refund(response);
@@ -112,6 +115,18 @@ public class RazorpayGateway {
         JsonNode response = call(() -> client().get().uri("/v1/refunds/{id}", refundId)
                 .retrieve().body(JsonNode.class));
         return refund(response);
+    }
+
+    public List<ProviderRefund> fetchRefundsForPayment(String paymentId) {
+        requireConfigured();
+        if (properties.mockMode()) {
+            return mockRefunds.values().stream().filter(item -> paymentId.equals(item.paymentId())).toList();
+        }
+        JsonNode response = call(() -> client().get().uri("/v1/payments/{id}/refunds", paymentId)
+                .retrieve().body(JsonNode.class));
+        var refunds = new ArrayList<ProviderRefund>();
+        response.path("items").forEach(item -> refunds.add(refund(item)));
+        return List.copyOf(refunds);
     }
 
     public ProviderRefund completeMockRefund(String paymentId, long amount, String speed, boolean success) {
@@ -191,6 +206,35 @@ public class RazorpayGateway {
             log.warn("Razorpay API request failed: {}", exception.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY, "RAZORPAY_API_ERROR",
                     "Razorpay could not process the payment request");
+        }
+    }
+
+    private <T> T refundCall(java.util.function.Supplier<T> operation) {
+        try {
+            T result = operation.get();
+            if (result == null) throw new RestClientException("Empty Razorpay response");
+            return result;
+        } catch (RestClientResponseException exception) {
+            String description = providerDescription(exception.getResponseBodyAsString());
+            log.warn("Razorpay refund request failed with HTTP {}: {}", exception.getStatusCode().value(), description);
+            String message = "invalid request sent".equalsIgnoreCase(description)
+                    ? "Razorpay rejected the refund. Confirm the Razorpay refund balance is at least the refund "
+                            + "amount and that refunds are enabled, then retry."
+                    : "Razorpay refund failed: " + description;
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "RAZORPAY_REFUND_REJECTED", message);
+        } catch (RestClientException exception) {
+            log.warn("Razorpay refund request failed: {}", exception.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "RAZORPAY_REFUND_ERROR",
+                    "Razorpay could not process the refund request");
+        }
+    }
+
+    private static String providerDescription(String responseBody) {
+        try {
+            String description = JSON.readTree(responseBody).path("error").path("description").asText(null);
+            return description == null || description.isBlank() ? "request rejected by Razorpay" : description;
+        } catch (Exception ignored) {
+            return "request rejected by Razorpay";
         }
     }
 

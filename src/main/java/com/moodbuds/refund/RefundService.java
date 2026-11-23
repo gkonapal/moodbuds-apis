@@ -58,9 +58,27 @@ public class RefundService {
                     : gateway.fetchRefund(operation.gatewayRefundId());
             return store.apply(refundId, provider);
         } catch (ApiException exception) {
+            if (operation.gatewayRefundId() == null) {
+                try {
+                    var recovered = existingProviderRefund(operation);
+                    if (recovered != null) return store.apply(refundId, recovered);
+                } catch (ApiException ignored) {
+                    // Preserve the original create error; polling will retry provider lookup later.
+                }
+            }
             store.recordProviderFailure(refundId, exception);
             throw exception;
         }
+    }
+
+    private RazorpayGateway.ProviderRefund existingProviderRefund(RefundStore.Operation operation) {
+        String receipt = "MB-RF-" + operation.id();
+        return gateway.fetchRefundsForPayment(operation.gatewayPaymentId()).stream()
+                .filter(item -> operation.gatewayPaymentId().equals(item.paymentId()))
+                .filter(item -> operation.amount() == item.amount() && operation.currency().equals(item.currency()))
+                .filter(item -> receipt.equals(item.raw().path("receipt").asText(null))
+                        || receipt.equals(item.raw().path("notes").path("moodbuds_refund_receipt").asText(null)))
+                .findFirst().orElse(null);
     }
 
     public RefundResponse customerRefund(long customerId, long refundId) {

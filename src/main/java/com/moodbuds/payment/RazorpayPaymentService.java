@@ -351,7 +351,8 @@ public class RazorpayPaymentService {
             case "upi" -> "UPI";
             case "netbanking" -> "NET_BANKING";
             case "wallet" -> "WALLET";
-            case "card" -> List.of("CREDIT_CARD", "DEBIT_CARD").contains(requestedMethod) ? requestedMethod : "CREDIT_CARD";
+            case "card" -> "CREDIT_CARD".equals(requestedMethod) || "DEBIT_CARD".equals(requestedMethod)
+                    ? requestedMethod : "CREDIT_CARD";
             default -> requestedMethod;
         };
     }

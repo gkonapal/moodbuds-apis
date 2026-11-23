@@ -5,6 +5,7 @@ target/
 *.iml
 *.log
 .env
+.env.*.local.ps1
 application-local.yml
 application-local.yaml
 hs_err_pid*
