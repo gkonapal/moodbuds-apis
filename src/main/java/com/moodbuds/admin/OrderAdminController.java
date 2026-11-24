@@ -9,6 +9,8 @@ import com.moodbuds.auth.CurrentAdmin;
 import com.moodbuds.common.ApiException;
 import com.moodbuds.common.PageResponse;
 import com.moodbuds.order.OrderCancellationService;
+import com.moodbuds.shipping.OrderPackedEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -35,10 +37,12 @@ public class OrderAdminController {
     private final AuditService audit;
     private final OrderCancellationService cancellations;
     private final ShippingService shipping;
+    private final ApplicationEventPublisher events;
 
     public OrderAdminController(JdbcClient jdbc, AuditService audit, OrderCancellationService cancellations,
-                                ShippingService shipping) {
+                                ShippingService shipping, ApplicationEventPublisher events) {
         this.jdbc = jdbc; this.audit = audit; this.cancellations = cancellations; this.shipping = shipping;
+        this.events = events;
     }
 
     @GetMapping
@@ -110,6 +114,7 @@ public class OrderAdminController {
                     .param("admin", CurrentAdmin.id(jwt)).update();
         }
         audit.record(CurrentAdmin.id(jwt), "order.status_updated", "order", id, old, Map.of("status", to));
+        if ("PACKED".equals(to)) events.publishEvent(new OrderPackedEvent(id));
         return get(orderNumber);
     }
 

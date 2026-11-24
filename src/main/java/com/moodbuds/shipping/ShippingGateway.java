@@ -9,8 +9,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 
 public interface ShippingGateway {
     Quote quote(String pickupPincode, String deliveryPincode, int weightGrams,
-                BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm, boolean reverse);
-    Booking bookForward(ForwardOrder order, Quote quote);
+                BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
+                long declaredValue, boolean reverse);
+    Booking createForward(ForwardOrder order, Quote quote);
+    Booking dispatchForward(String providerOrderId, String providerShipmentId, Quote quote);
     Booking bookReverse(ReverseOrder order, Quote quote);
     Tracking track(String awbCode);
     boolean mockMode();

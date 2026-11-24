@@ -18,7 +18,7 @@ class ShiprocketGatewayTest {
     @Test
     void mockQuoteReturnsDeterministicServiceabilityAndEta() {
         var quote = gateway.quote("560001", "110001", 750, new BigDecimal("25"),
-                new BigDecimal("20"), new BigDecimal("5"), false);
+                new BigDecimal("20"), new BigDecimal("5"), 219900, false);
 
         assertThat(quote.serviceable()).isTrue();
         assertThat(quote.courierName()).isEqualTo("MoodBuds Mock Express");
@@ -29,7 +29,32 @@ class ShiprocketGatewayTest {
     @Test
     void mockQuoteRejectsReservedFailurePincode() {
         assertThat(gateway.quote("560001", "999001", 500, new BigDecimal("25"),
-                new BigDecimal("20"), new BigDecimal("5"), false).serviceable()).isFalse();
+                new BigDecimal("20"), new BigDecimal("5"), 10000, false).serviceable()).isFalse();
+    }
+
+    @Test
+    void mockForwardOrderWaitsForPackingBeforeAwbAndPickup() {
+        var quote = gateway.quote("560001", "110001", 500, new BigDecimal("25"),
+                new BigDecimal("20"), new BigDecimal("5"), 10000, false);
+        var customer = new ShippingGateway.Contact("Test", "Customer", "test@example.com", "9999999999",
+                "Address", "", "Delhi", "Delhi", "India", "110001");
+        var order = new ShippingGateway.ForwardOrder(1, "MB-TEST", java.time.LocalDate.now(), customer,
+                java.util.List.of(new ShippingGateway.LineItem("Product", "SKU-1", 1, 10000)), 10000,
+                new ShippingGateway.Parcel(500, new BigDecimal("25"), new BigDecimal("20"), new BigDecimal("5")));
+
+        var created = gateway.createForward(order, quote);
+
+        assertThat(created.status()).isEqualTo("ORDER_CREATED");
+        assertThat(created.awbCode()).isNull();
+        assertThat(created.pickupStatus()).isEqualTo("NOT_SCHEDULED");
+
+        var dispatched = gateway.dispatchForward(created.providerOrderId(), created.providerShipmentId(), quote);
+
+        assertThat(dispatched.providerOrderId()).isEqualTo(created.providerOrderId());
+        assertThat(dispatched.providerShipmentId()).isEqualTo(created.providerShipmentId());
+        assertThat(dispatched.awbCode()).startsWith("MOCKAWB");
+        assertThat(dispatched.status()).isEqualTo("PICKUP_SCHEDULED");
+        assertThat(dispatched.pickupStatus()).isEqualTo("SCHEDULED");
     }
 
     @Test

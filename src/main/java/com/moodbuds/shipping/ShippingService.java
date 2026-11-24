@@ -20,6 +20,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.moodbuds.common.ApiException;
 import com.moodbuds.common.PageResponse;
 import com.moodbuds.customer.CustomerProfileService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -34,6 +36,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 
 @Service
 public class ShippingService {
+    private static final Logger log = LoggerFactory.getLogger(ShippingService.class);
     private final JdbcClient jdbc;
     private final NamedParameterJdbcTemplate namedJdbc;
     private final ObjectMapper objectMapper;
@@ -58,7 +61,8 @@ public class ShippingService {
         var address = customers.address(customerId, addressId);
         PackageRow parcel = cartParcel(customerId);
         ShippingGateway.Quote quote = gateway.quote(properties.originPincode(), address.pincode(),
-                parcel.weightGrams(), parcel.lengthCm(), parcel.widthCm(), parcel.heightCm(), false);
+                parcel.weightGrams(), parcel.lengthCm(), parcel.widthCm(), parcel.heightCm(),
+                cartDeclaredValue(customerId), false);
         long customerCost = customerCost(quote.charge());
         Instant expiresAt = Instant.now().plus(properties.quoteValidity());
         var keys = new GeneratedKeyHolder();
@@ -91,8 +95,39 @@ public class ShippingService {
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void orderConfirmed(OrderConfirmedEvent event) {
+        try { createForward(event.orderId()); }
+        catch (RuntimeException exception) { markForwardFailure(event.orderId(), "ORDER_CREATION_FAILED", exception.getMessage()); }
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void orderPacked(OrderPackedEvent event) {
         try { bookForward(event.orderId()); }
-        catch (RuntimeException exception) { markForwardFailure(event.orderId(), exception.getMessage()); }
+        catch (RuntimeException exception) { markForwardFailure(event.orderId(), "DISPATCH_FAILED", exception.getMessage()); }
+    }
+
+    @Transactional
+    public ShipmentResponse createForward(long orderId) {
+        ShipmentRow existing = shipmentFor(orderId, null, "FORWARD", true);
+        if (existing != null && existing.providerShipmentId() != null) return response(existing);
+        ForwardRow order = forwardOrder(orderId);
+        if (!List.of("CONFIRMED", "PACKED").contains(order.status())) {
+            throw new ApiException(HttpStatus.CONFLICT, "ORDER_NOT_READY_FOR_SHIPPING",
+                    "Only confirmed or packed orders can be sent to the shipping provider");
+        }
+        ShippingGateway.Quote providerQuote = forwardQuote(order);
+        long shipmentId = existing == null ? insertPending(orderId, null, "FORWARD") : existing.id();
+        ShippingGateway.Booking booking = gateway.createForward(toForwardOrder(order), providerQuote);
+        applyBooking(shipmentId, booking);
+        return response(requireShipment(shipmentId));
+    }
+
+    @Transactional
+    public ShipmentResponse createForwardByOrderNumber(String orderNumber) {
+        long orderId = jdbc.sql("SELECT id FROM orders WHERE order_number=:number")
+                .param("number", orderNumber).query(Long.class).optional()
+                .orElseThrow(() -> ApiException.notFound("Order"));
+        return createForward(orderId);
     }
 
     @Transactional
@@ -108,16 +143,28 @@ public class ShippingService {
         ShipmentRow existing = shipmentFor(orderId, null, "FORWARD", true);
         if (existing != null && existing.awbCode() != null) return response(existing);
         ForwardRow order = forwardOrder(orderId);
-        if (!List.of("CONFIRMED", "PACKED").contains(order.status())) {
+        if (!"PACKED".equals(order.status())) {
             throw new ApiException(HttpStatus.CONFLICT, "ORDER_NOT_READY_FOR_SHIPPING",
-                    "Only confirmed or packed orders can be booked for shipping");
+                    "The order must be packed before courier assignment and pickup scheduling");
         }
-        ShippingGateway.Quote providerQuote;
-        if (order.shippingQuoteId() == null) {
+        if (existing == null || existing.providerShipmentId() == null) {
+            createForward(orderId);
+            existing = shipmentFor(orderId, null, "FORWARD", true);
+        }
+        ShippingGateway.Quote providerQuote = forwardQuote(order);
+        ShippingGateway.Booking booking = gateway.dispatchForward(existing.providerOrderId(),
+                existing.providerShipmentId(), providerQuote);
+        applyBooking(existing.id(), booking);
+        return response(requireShipment(existing.id()));
+    }
+
+    private ShippingGateway.Quote forwardQuote(ForwardRow order) {
+        QuoteRow storedQuote = order.shippingQuoteId() == null ? null : quote(order.shippingQuoteId());
+        if (storedQuote == null || !gateway.providerName().equals(storedQuote.provider())) {
             String deliveryPincode = order.address().path("pincode").asText();
-            providerQuote = gateway.quote(properties.originPincode(), deliveryPincode,
+            ShippingGateway.Quote providerQuote = gateway.quote(properties.originPincode(), deliveryPincode,
                     order.parcel().weightGrams(), order.parcel().lengthCm(), order.parcel().widthCm(),
-                    order.parcel().heightCm(), false);
+                    order.parcel().heightCm(), order.subtotal(), false);
             if (!providerQuote.serviceable()) throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "PINCODE_NOT_SERVICEABLE", providerQuote.message());
             jdbc.sql("""
@@ -125,17 +172,13 @@ public class ShippingService {
                         shipping_pricing_source=CONCAT(:provider,'_LEGACY_ORDER'),updated_at=UTC_TIMESTAMP()
                     WHERE id=:id
                     """).param("eta", providerQuote.estimatedDeliveryDate(), Types.DATE)
-                    .param("provider", gateway.providerName()).param("id", orderId).update();
+                    .param("provider", gateway.providerName()).param("id", order.id()).update();
+            return providerQuote;
         } else {
-            QuoteRow storedQuote = quote(order.shippingQuoteId());
-            providerQuote = new ShippingGateway.Quote(true, storedQuote.courierCompanyId(),
+            return new ShippingGateway.Quote(true, storedQuote.courierCompanyId(),
                     storedQuote.courierName(), storedQuote.providerCharge(), storedQuote.estimatedDeliveryDate(),
                     "Stored checkout quote", null);
         }
-        long shipmentId = existing == null ? insertPending(orderId, null, "FORWARD") : existing.id();
-        ShippingGateway.Booking booking = gateway.bookForward(toForwardOrder(order), providerQuote);
-        applyBooking(shipmentId, booking);
-        return response(requireShipment(shipmentId));
     }
 
     @Transactional
@@ -146,7 +189,7 @@ public class ShippingService {
         PackageRow parcel = returnParcel(returnRequestId);
         ShippingGateway.Quote quote = gateway.quote(row.pickup().path("pincode").asText(),
                 properties.originPincode(), parcel.weightGrams(), parcel.lengthCm(), parcel.widthCm(),
-                parcel.heightCm(), true);
+                parcel.heightCm(), row.subtotal(), true);
         if (!quote.serviceable()) throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY,
                 "RETURN_PINCODE_NOT_SERVICEABLE", quote.message());
         long shipmentId = existing == null ? insertPending(row.orderId(), returnRequestId, "REVERSE") : existing.id();
@@ -242,7 +285,13 @@ public class ShippingService {
         String providerStatus = first(payload, "current_status", "shipment_status", "status");
         if (awb == null || providerStatus == null) throw ApiException.badRequest("INVALID_WEBHOOK_PAYLOAD", "AWB and status are required");
         ShipmentRow row = jdbc.sql(shipmentSql() + " WHERE s.awb_code=:awb FOR UPDATE").param("awb", awb)
-                .query((rs, n) -> shipment(rs)).optional().orElseThrow(() -> ApiException.notFound("Shipment"));
+                .query((rs, n) -> shipment(rs)).optional().orElse(null);
+        if (row == null) {
+            // Shiprocket's Test Webhook uses a sample AWB. Acknowledge authenticated events that
+            // do not belong to this environment so the provider does not retry them indefinitely.
+            log.info("Ignoring authenticated Shiprocket event for unknown AWB {}", awb);
+            return;
+        }
         String normalized = ShiprocketGateway.normalize(providerStatus);
         Instant eventAt = Instant.now();
         String key = eventKey(awb + "|" + providerStatus + "|" + payload.path("timestamp").asText("") + "|" + rawBody.hashCode());
@@ -347,20 +396,24 @@ public class ShippingService {
                 .param("pickupDate", booking.estimatedPickupDate(), Types.DATE)
                 .param("deliveryDate", booking.estimatedDeliveryDate(), Types.DATE)
                 .param("response", json(booking.raw())).param("id", shipmentId).update();
-        addEvent(shipmentId, "booking:" + shipmentId, booking.status(), booking.status(),
-                "Courier booked and pickup scheduled", null, Instant.now(), json(booking.raw()));
+        String message = booking.awbCode() == null
+                ? "Shipping provider order created; awaiting warehouse packing"
+                : "Courier booked and pickup scheduled";
+        addEvent(shipmentId, "booking:" + shipmentId + ":" + booking.status(), booking.status(), booking.status(),
+                message, null, Instant.now(), json(booking.raw()));
     }
 
-    private void markForwardFailure(long orderId, String message) {
+    private void markForwardFailure(long orderId, String code, String message) {
         ShipmentRow row = shipmentFor(orderId, null, "FORWARD", false);
         if (row == null) {
             long id = insertPending(orderId, null, "FORWARD");
             row = requireShipment(id);
         }
         jdbc.sql("""
-                UPDATE shipments SET status='BOOKING_FAILED',failure_code='PROVIDER_ERROR',
+                UPDATE shipments SET status='BOOKING_FAILED',failure_code=:code,
                     failure_description=:message,updated_at=UTC_TIMESTAMP() WHERE id=:id
-                """).param("message", message == null ? "Shipping booking failed" : message).param("id", row.id()).update();
+                """).param("code", code).param("message", message == null ? "Shipping booking failed" : message)
+                .param("id", row.id()).update();
     }
 
     private PackageRow cartParcel(long customerId) {
@@ -375,6 +428,14 @@ public class ShippingService {
                 """).param("userId", customerId).param("weight", properties.defaultWeightGrams())
                 .param("length", properties.defaultLengthCm()).param("width", properties.defaultWidthCm())
                 .param("height", properties.defaultHeightCm()).query((rs, n) -> packageRow(rs)).single();
+    }
+
+    private long cartDeclaredValue(long customerId) {
+        return jdbc.sql("""
+                SELECT COALESCE(SUM(COALESCE(ci.unit_discount_price,ci.unit_price)*ci.quantity),0)
+                FROM carts c JOIN cart_items ci ON ci.cart_id=c.id
+                WHERE c.user_id=:userId AND c.id=(SELECT MAX(c2.id) FROM carts c2 WHERE c2.user_id=:userId)
+                """).param("userId", customerId).query(Long.class).single();
     }
 
     private PackageRow returnParcel(long returnId) {
@@ -489,9 +550,10 @@ public class ShippingService {
     private QuoteRow quote(Long id) {
         if (id == null) throw new ApiException(HttpStatus.CONFLICT, "SHIPPING_QUOTE_MISSING", "Order has no shipping quote");
         return jdbc.sql("""
-                SELECT courier_company_id,courier_name,shipping_charge,estimated_delivery_date,serviceable
+                SELECT provider,courier_company_id,courier_name,shipping_charge,estimated_delivery_date,serviceable
                 FROM shipping_quotes WHERE id=:id
-                """).param("id", id).query((rs, n) -> new QuoteRow(rs.getString("courier_company_id"),
+                """).param("id", id).query((rs, n) -> new QuoteRow(rs.getString("provider"),
+                        rs.getString("courier_company_id"),
                         rs.getString("courier_name"), rs.getLong("shipping_charge"),
                         nullableDate(rs, "estimated_delivery_date"), rs.getBoolean("serviceable")))
                 .optional().filter(QuoteRow::serviceable)
@@ -592,7 +654,7 @@ public class ShippingService {
     }
 
     private record PackageRow(int weightGrams, BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm) {}
-    private record QuoteRow(String courierCompanyId, String courierName, long providerCharge,
+    private record QuoteRow(String provider, String courierCompanyId, String courierName, long providerCharge,
                             LocalDate estimatedDeliveryDate, boolean serviceable) {}
     private record ForwardRow(long id, String orderNumber, String status, JsonNode address, long subtotal,
                               LocalDate orderDate, Long shippingQuoteId, String email, String mobile,

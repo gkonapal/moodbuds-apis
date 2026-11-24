@@ -9,16 +9,17 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@RequestMapping("/api/v1/shipping/shiprocket")
+@RequestMapping("/api/v1/shipping")
 public class ShiprocketWebhookController {
     private final ShippingService shipping;
 
     public ShiprocketWebhookController(ShippingService shipping) { this.shipping = shipping; }
 
-    @PostMapping("/webhook")
-    ResponseEntity<Void> webhook(@RequestHeader(name = "X-Shiprocket-Token", required = false) String token,
+    @PostMapping({"/provider-events", "/shiprocket/webhook"})
+    ResponseEntity<Void> webhook(@RequestHeader(name = "x-api-key", required = false) String apiKey,
+                                 @RequestHeader(name = "X-Shiprocket-Token", required = false) String legacyToken,
                                  @RequestBody String body) {
-        shipping.processWebhook(token, body);
+        shipping.processWebhook(apiKey == null || apiKey.isBlank() ? legacyToken : apiKey, body);
         return ResponseEntity.ok().build();
     }
 }

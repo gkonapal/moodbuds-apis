@@ -1,7 +1,7 @@
 moodbuds:
   razorpay:
-    mode: MOCK
+    mode: ${MOODBUDS_RAZORPAY_MODE:MOCK}
   shipping:
-    mode: MOCK
-    pricing: FREE
-    webhook-token: moodbuds-dev-shiprocket-webhook
+    mode: ${MOODBUDS_SHIPPING_PROVIDER:MOCK}
+    pricing: ${MOODBUDS_SHIPPING_PRICING:FREE}
+    webhook-token: ${MOODBUDS_SHIPROCKET_WEBHOOK_TOKEN:moodbuds-dev-shiprocket-webhook}

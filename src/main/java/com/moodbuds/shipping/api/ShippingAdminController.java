@@ -36,6 +36,12 @@ public class ShippingAdminController {
         return shipping.bookForwardByOrderNumber(orderNumber);
     }
 
+    @PostMapping("/orders/{orderNumber}/create")
+    @PreAuthorize("hasAuthority('orders.manage') or hasRole('SUPER_ADMIN')")
+    ShipmentResponse create(@PathVariable String orderNumber) {
+        return shipping.createForwardByOrderNumber(orderNumber);
+    }
+
     @PatchMapping("/{shipmentId}/mock")
     @PreAuthorize("hasAuthority('orders.manage') or hasRole('SUPER_ADMIN')")
     ShipmentResponse mock(@PathVariable long shipmentId, @RequestBody MockShipmentUpdateRequest request) {

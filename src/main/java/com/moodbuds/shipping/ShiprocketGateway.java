@@ -35,7 +35,8 @@ public class ShiprocketGateway implements ShippingGateway {
 
     @Override
     public Quote quote(String pickupPincode, String deliveryPincode, int weightGrams,
-                       BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm, boolean reverse) {
+                       BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
+                       long declaredValue, boolean reverse) {
         requireAvailable();
         if (properties.mockMode()) return mockQuote(deliveryPincode, weightGrams, reverse);
         BigDecimal weightKg = BigDecimal.valueOf(Math.max(weightGrams, 1))
@@ -46,6 +47,7 @@ public class ShiprocketGateway implements ShippingGateway {
                 .queryParam("delivery_postcode", deliveryPincode)
                 .queryParam("weight", weightKg)
                 .queryParam("cod", 0)
+                .queryParam("declared_value", rupees(Math.max(declaredValue, 1)))
                 .queryParam("is_return", reverse ? 1 : 0).build()).retrieve().body(JsonNode.class));
         JsonNode companies = response.path("data").path("available_courier_companies");
         if (!companies.isArray() || companies.isEmpty()) {
@@ -64,14 +66,25 @@ public class ShiprocketGateway implements ShippingGateway {
     }
 
     @Override
-    public Booking bookForward(ForwardOrder order, Quote quote) {
+    public Booking createForward(ForwardOrder order, Quote quote) {
         requireAvailable();
-        if (properties.mockMode()) return mockBooking(order.orderNumber(), quote, false);
+        if (properties.mockMode()) return mockCreatedBooking(order.orderNumber(), quote);
         Map<String, Object> body = baseOrder(order.orderNumber(), order.orderDate(), order.customer(),
                 order.items(), order.subtotal(), order.parcel(), false, null);
         JsonNode created = call(() -> client().post().uri("/v1/external/orders/create/adhoc")
                 .body(body).retrieve().body(JsonNode.class));
-        return assignAndPickup(created, quote, false);
+        String orderId = text(created, "order_id");
+        String shipmentId = text(created, "shipment_id");
+        if (shipmentId == null) throw invalidBooking(created);
+        return new Booking(orderId, shipmentId, quote.courierCompanyId(), quote.courierName(), null,
+                "ORDER_CREATED", "NOT_SCHEDULED", null, null, quote.estimatedDeliveryDate(), quote.charge(), created);
+    }
+
+    @Override
+    public Booking dispatchForward(String providerOrderId, String providerShipmentId, Quote quote) {
+        requireAvailable();
+        if (properties.mockMode()) return mockDispatch(providerOrderId, providerShipmentId, quote);
+        return assignAndPickup(providerOrderId, providerShipmentId, quote, null);
     }
 
     @Override
@@ -82,7 +95,10 @@ public class ShiprocketGateway implements ShippingGateway {
                 order.items(), order.subtotal(), order.parcel(), true, order.warehouse());
         JsonNode created = call(() -> client().post().uri("/v1/external/orders/create/return")
                 .body(body).retrieve().body(JsonNode.class));
-        return assignAndPickup(created, quote, true);
+        String orderId = text(created, "order_id");
+        String shipmentId = text(created, "shipment_id");
+        if (shipmentId == null) throw invalidBooking(created);
+        return assignAndPickup(orderId, shipmentId, quote, created);
     }
 
     @Override
@@ -123,6 +139,24 @@ public class ShiprocketGateway implements ShippingGateway {
                 quote.courierName(), "MOCKAWB" + suffix, "PICKUP_SCHEDULED", "SCHEDULED",
                 null, LocalDate.now().plusDays(1),
                 quote.estimatedDeliveryDate(), quote.charge(), raw);
+    }
+
+    private Booking mockCreatedBooking(String reference, Quote quote) {
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(Locale.ROOT);
+        var raw = JsonNodeFactory.instance.objectNode().put("mock", true).put("reference", reference)
+                .put("stage", "ORDER_CREATED");
+        return new Booking("MOCK-ORDER-" + suffix, "MOCK-SHIP-" + suffix, quote.courierCompanyId(),
+                quote.courierName(), null, "ORDER_CREATED", "NOT_SCHEDULED", null, null,
+                quote.estimatedDeliveryDate(), quote.charge(), raw);
+    }
+
+    private Booking mockDispatch(String providerOrderId, String providerShipmentId, Quote quote) {
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(Locale.ROOT);
+        var raw = JsonNodeFactory.instance.objectNode().put("mock", true).put("stage", "PICKUP_SCHEDULED")
+                .put("provider_order_id", providerOrderId).put("provider_shipment_id", providerShipmentId);
+        return new Booking(providerOrderId, providerShipmentId, quote.courierCompanyId(), quote.courierName(),
+                "MOCKAWB" + suffix, "PICKUP_SCHEDULED", "SCHEDULED", null,
+                LocalDate.now().plusDays(1), quote.estimatedDeliveryDate(), quote.charge(), raw);
     }
 
     private Map<String, Object> baseOrder(String number, LocalDate date, Contact contact,
@@ -167,10 +201,7 @@ public class ShiprocketGateway implements ShippingGateway {
         return body;
     }
 
-    private Booking assignAndPickup(JsonNode created, Quote quote, boolean reverse) {
-        String orderId = text(created, "order_id");
-        String shipmentId = text(created, "shipment_id");
-        if (shipmentId == null) throw providerError("SHIPROCKET_BOOKING_INVALID", "Shiprocket did not return a shipment id");
+    private Booking assignAndPickup(String orderId, String shipmentId, Quote quote, JsonNode created) {
         var awbBody = new LinkedHashMap<String, Object>();
         awbBody.put("shipment_id", Long.parseLong(shipmentId));
         if (quote.courierCompanyId() != null) awbBody.put("courier_id", Long.parseLong(quote.courierCompanyId()));
@@ -181,7 +212,9 @@ public class ShiprocketGateway implements ShippingGateway {
         JsonNode pickup = call(() -> client().post().uri("/v1/external/courier/generate/pickup")
                 .body(Map.of("shipment_id", List.of(Long.parseLong(shipmentId))))
                 .retrieve().body(JsonNode.class));
-        var raw = JsonNodeFactory.instance.objectNode(); raw.set("order", created); raw.set("awb", awb); raw.set("pickup", pickup);
+        var raw = JsonNodeFactory.instance.objectNode();
+        if (created != null) raw.set("order", created);
+        raw.set("awb", awb); raw.set("pickup", pickup);
         return new Booking(orderId, shipmentId, quote.courierCompanyId(),
                 courier == null ? quote.courierName() : courier, awbCode, "PICKUP_SCHEDULED", "SCHEDULED",
                 null,
@@ -221,6 +254,11 @@ public class ShiprocketGateway implements ShippingGateway {
     }
     private ApiException providerError(String code, String message) {
         return new ApiException(HttpStatus.BAD_GATEWAY, code, message);
+    }
+    private ApiException invalidBooking(JsonNode response) {
+        String message = text(response, "message", "error", "errors");
+        return providerError("SHIPROCKET_BOOKING_INVALID", message == null
+                ? "Shiprocket did not return a shipment id" : "Shiprocket rejected the order: " + message);
     }
     private static long rate(JsonNode node) {
         return node.path("rate").decimalValue().multiply(BigDecimal.valueOf(100)).setScale(0, RoundingMode.HALF_UP).longValue();
