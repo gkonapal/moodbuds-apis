@@ -61,6 +61,12 @@ class ShiprocketGatewayTest {
     void normalizesProviderStatuses() {
         assertThat(ShiprocketGateway.normalize("Out For Delivery")).isEqualTo("OUT_FOR_DELIVERY");
         assertThat(ShiprocketGateway.normalize("Delivered")).isEqualTo("DELIVERED");
-        assertThat(ShiprocketGateway.normalize("Return Picked Up")).isEqualTo("IN_TRANSIT");
+        assertThat(ShiprocketGateway.normalize("Return Picked Up")).isEqualTo("RETURN_IN_TRANSIT");
+        assertThat(ShiprocketGateway.normalize("Undelivered")).isEqualTo("UNDELIVERED");
+        assertThat(ShiprocketGateway.normalize("RTO Delivered")).isEqualTo("RTO_DELIVERED");
+        assertThat(ShiprocketGateway.normalize("RTO In-Transit")).isEqualTo("RTO_IN_TRANSIT");
+        assertThat(ShiprocketGateway.normalize("Pickup Exception")).isEqualTo("EXCEPTION");
+        assertThat(ShiprocketGateway.normalize("Lost")).isEqualTo("LOST");
+        assertThat(ShiprocketGateway.normalize("ReadyForReceive")).isEqualTo("AWB_ASSIGNED");
     }
 }

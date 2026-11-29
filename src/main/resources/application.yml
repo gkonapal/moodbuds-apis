@@ -66,6 +66,8 @@ moodbuds:
     webhook-token: ${MOODBUDS_SHIPROCKET_WEBHOOK_TOKEN:}
     channel-id: ${MOODBUDS_SHIPROCKET_CHANNEL_ID:}
     quote-validity: ${MOODBUDS_SHIPPING_QUOTE_VALIDITY:PT15M}
+    reconciliation-coordinator-interval: ${MOODBUDS_SHIPPING_RECONCILIATION_COORDINATOR_INTERVAL:PT30S}
+    reconciliation-initial-delay: ${MOODBUDS_SHIPPING_RECONCILIATION_INITIAL_DELAY:PT30S}
     default-weight-grams: ${MOODBUDS_SHIPPING_DEFAULT_WEIGHT_GRAMS:500}
     default-length-cm: ${MOODBUDS_SHIPPING_DEFAULT_LENGTH_CM:25}
     default-width-cm: ${MOODBUDS_SHIPPING_DEFAULT_WIDTH_CM:20}

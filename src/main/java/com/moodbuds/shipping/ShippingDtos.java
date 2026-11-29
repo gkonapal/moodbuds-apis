@@ -18,7 +18,8 @@ public final class ShippingDtos {
                                    String courierName, String awbCode, String status, String pickupStatus,
                                    String trackingUrl, long shippingCharge, LocalDate estimatedPickupDate,
                                    LocalDate estimatedDeliveryDate, String lastLocation,
-                                   String failureDescription, List<ShipmentEventResponse> events,
+                                   String failureDescription, Instant lastReconciledAt,
+                                   String lastReconcileError, List<ShipmentEventResponse> events,
                                    Instant createdAt, Instant updatedAt) {}
 
     public record ShipmentEventResponse(String providerStatus, String status, String message,
@@ -26,4 +27,16 @@ public final class ShippingDtos {
 
     public record MockShipmentUpdateRequest(String status, String message, String location,
                                             LocalDate estimatedPickupDate, LocalDate estimatedDeliveryDate) {}
+
+    public record ReconciliationSettingsResponse(boolean enabled, int intervalMinutes, int batchSize,
+                                                 Instant lastStartedAt, Instant lastCompletedAt,
+                                                 Instant nextRunAt, int lastAttempted, int lastSucceeded,
+                                                 int lastFailed, String lastError) {}
+
+    public record UpdateReconciliationSettingsRequest(Boolean enabled, Integer intervalMinutes,
+                                                       Integer batchSize) {}
+
+    public record ReconciliationRunResponse(int attempted, int succeeded, int failed,
+                                            Instant startedAt, Instant completedAt,
+                                            List<String> errors) {}
 }

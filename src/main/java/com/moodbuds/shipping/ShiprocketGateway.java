@@ -4,6 +4,9 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -20,6 +23,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 
 @Component
 public class ShiprocketGateway implements ShippingGateway {
@@ -88,6 +92,32 @@ public class ShiprocketGateway implements ShippingGateway {
     }
 
     @Override
+    public Booking lookupForward(String providerOrderId) {
+        requireAvailable();
+        if (properties.mockMode()) return null;
+        JsonNode response = call(() -> client().get().uri("/v1/external/orders/show/{id}", providerOrderId)
+                .retrieve().body(JsonNode.class));
+        JsonNode data = response.path("data");
+        JsonNode shipments = data.path("shipments");
+        JsonNode shipment = shipments.isArray() ? shipments.path(0) : shipments;
+        String shipmentId = text(shipment, "id", "shipment_id");
+        if (shipmentId == null) return null;
+        String awb = text(shipment, "awb", "awb_code");
+        if (awb == null) awb = text(data.path("awb_data"), "awb", "awb_code");
+        LocalDate pickupDate = date(text(shipment, "pickup_scheduled_date"), 0);
+        String rawStatus = text(shipment, "status", "current_status");
+        boolean pickupScheduled = pickupDate != null || "PICKUP_SCHEDULED".equals(normalize(rawStatus));
+        String status = awb == null ? ShiprocketGateway.normalize(rawStatus)
+                : pickupScheduled ? "PICKUP_SCHEDULED" : "AWB_ASSIGNED";
+        return new Booking(text(data, "id", "order_id"), shipmentId,
+                text(shipment, "courier_id", "courier_company_id"),
+                text(shipment, "courier", "courier_name"), awb, status,
+                pickupScheduled ? "SCHEDULED" : "NOT_SCHEDULED",
+                text(shipment, "track_url", "tracking_url"), pickupDate,
+                date(text(data, "etd_date", "etd", "estimated_delivery_date"), 0), 0, response);
+    }
+
+    @Override
     public Booking bookReverse(ReverseOrder order, Quote quote) {
         requireAvailable();
         if (properties.mockMode()) return mockBooking(order.returnNumber(), quote, true);
@@ -106,16 +136,22 @@ public class ShiprocketGateway implements ShippingGateway {
         requireAvailable();
         if (properties.mockMode()) {
             var raw = JsonNodeFactory.instance.objectNode().put("awb", awbCode).put("status", "IN_TRANSIT");
-            return new Tracking("IN_TRANSIT", "IN_TRANSIT", "Shipment is in transit", "Mock sorting hub",
-                    LocalDate.now().plusDays(2), raw);
+            var event = new TrackingEvent("IN_TRANSIT", "18", "Shipment is in transit",
+                    "Mock sorting hub", Instant.now(), raw);
+            return new Tracking("IN_TRANSIT", "IN_TRANSIT", event.message(), event.location(),
+                    LocalDate.now().plusDays(2), List.of(event), raw);
         }
         JsonNode response = call(() -> client().get().uri("/v1/external/courier/track/awb/{awb}", awbCode)
                 .retrieve().body(JsonNode.class));
         JsonNode tracking = response.path("tracking_data");
         String providerStatus = text(tracking.path("shipment_track").path(0), "current_status", "status");
-        return new Tracking(providerStatus, normalize(providerStatus), tracking.path("track_status").asText(null),
-                text(tracking.path("shipment_track").path(0), "current_city", "location"),
-                date(text(tracking, "etd", "estimated_delivery_date"), 0), response);
+        List<TrackingEvent> events = trackingEvents(tracking);
+        TrackingEvent latest = events.isEmpty() ? null : events.get(events.size() - 1);
+        String location = latest == null
+                ? text(tracking.path("shipment_track").path(0), "current_city", "location") : latest.location();
+        String message = latest == null ? text(tracking, "message") : latest.message();
+        return new Tracking(providerStatus, normalize(providerStatus), message, location,
+                date(text(tracking, "etd", "estimated_delivery_date"), 0), events, response);
     }
 
     @Override public boolean mockMode() { return properties.mockMode(); }
@@ -209,9 +245,18 @@ public class ShiprocketGateway implements ShippingGateway {
                 .body(awbBody).retrieve().body(JsonNode.class));
         String awbCode = text(awb.path("response").path("data"), "awb_code");
         String courier = text(awb.path("response").path("data"), "courier_name", "courier_company_name");
-        JsonNode pickup = call(() -> client().post().uri("/v1/external/courier/generate/pickup")
-                .body(Map.of("shipment_id", List.of(Long.parseLong(shipmentId))))
-                .retrieve().body(JsonNode.class));
+        JsonNode pickup;
+        try {
+            pickup = call(() -> client().post().uri("/v1/external/courier/generate/pickup")
+                    .body(Map.of("shipment_id", List.of(Long.parseLong(shipmentId))))
+                    .retrieve().body(JsonNode.class));
+        } catch (ApiException exception) {
+            if (awbCode == null || !exception.getMessage().toLowerCase(Locale.ROOT).contains("already in pickup queue")) {
+                throw exception;
+            }
+            pickup = JsonNodeFactory.instance.objectNode().put("already_scheduled", true)
+                    .put("message", exception.getMessage());
+        }
         var raw = JsonNodeFactory.instance.objectNode();
         if (created != null) raw.set("order", created);
         raw.set("awb", awb); raw.set("pickup", pickup);
@@ -245,7 +290,20 @@ public class ShiprocketGateway implements ShippingGateway {
     private <T> T call(java.util.concurrent.Callable<T> action) {
         try { return action.call(); }
         catch (ApiException exception) { throw exception; }
+        catch (RestClientResponseException exception) {
+            throw providerError("SHIPROCKET_REQUEST_FAILED", providerMessage(exception));
+        }
         catch (Exception exception) { throw providerError("SHIPROCKET_UNAVAILABLE", "Shiprocket is temporarily unavailable"); }
+    }
+
+    private String providerMessage(RestClientResponseException exception) {
+        String body = exception.getResponseBodyAsString();
+        if (body != null) {
+            var matcher = java.util.regex.Pattern.compile("\\\"message\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"")
+                    .matcher(body);
+            if (matcher.find()) return "Shiprocket rejected the request: " + matcher.group(1);
+        }
+        return "Shiprocket rejected the request with HTTP " + exception.getStatusCode().value();
     }
 
     private void requireAvailable() {
@@ -270,8 +328,9 @@ public class ShiprocketGateway implements ShippingGateway {
     private static LocalDate date(String value, int fallbackDays) {
         if (value != null && !value.isBlank()) {
             for (DateTimeFormatter formatter : List.of(DateTimeFormatter.ISO_LOCAL_DATE,
-                    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"), DateTimeFormatter.ofPattern("dd-MM-yyyy"))) {
-                try { return LocalDate.parse(value.length() > 10 && formatter == DateTimeFormatter.ISO_LOCAL_DATE ? value.substring(0, 10) : value, formatter); }
+                    DateTimeFormatter.ofPattern("dd-MM-yyyy"),
+                    DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH))) {
+                try { return LocalDate.parse(value.length() > 10 ? value.substring(0, 10) : value, formatter); }
                 catch (DateTimeParseException ignored) { }
             }
         }
@@ -287,13 +346,68 @@ public class ShiprocketGateway implements ShippingGateway {
     }
     private static BigDecimal rupees(long paise) { return BigDecimal.valueOf(paise, 2); }
     static String normalize(String status) {
-        String value = status == null ? "UNKNOWN" : status.toUpperCase(Locale.ROOT).replace(' ', '_');
+        String value = status == null ? "UNKNOWN" : status.toUpperCase(Locale.ROOT)
+                .replaceAll("[^A-Z0-9]+", "_").replaceAll("^_|_$", "");
+        if (value.contains("RTO") && value.contains("DELIVERED")) return "RTO_DELIVERED";
+        if (value.contains("RTO") && value.contains("OUT_FOR_DELIVERY")) return "RTO_OUT_FOR_DELIVERY";
+        if (value.contains("RTO") && value.contains("IN_TRANSIT")) return "RTO_IN_TRANSIT";
+        if (value.contains("RTO") && (value.contains("INITIATED") || value.contains("ACKNOWLEDGED"))) return "RTO_INITIATED";
+        if (value.contains("RETURN") && value.contains("DELIVERED")) return "RETURN_DELIVERED";
+        if (value.contains("RETURN") && (value.contains("PICKED") || value.contains("IN_TRANSIT"))) return "RETURN_IN_TRANSIT";
+        if (value.contains("UNDELIVERED")) return "UNDELIVERED";
+        if (value.contains("PARTIAL") && value.contains("DELIVERED")) return "PARTIAL_DELIVERED";
         if (value.contains("OUT_FOR_DELIVERY")) return "OUT_FOR_DELIVERY";
-        if (value.contains("DELIVERED")) return "DELIVERED";
-        if (value.contains("PICKED") || value.contains("IN_TRANSIT") || value.contains("SHIPPED")) return "IN_TRANSIT";
-        if (value.contains("PICKUP") && value.contains("SCHEDULE")) return "PICKUP_SCHEDULED";
+        if (value.equals("DELIVERED") || value.endsWith("_DELIVERED")) return "DELIVERED";
+        if (value.contains("PICKUP") && (value.contains("SCHEDULE") || value.contains("BOOKED")
+                || value.contains("QUEUED") || value.contains("GENERATED"))) return "PICKUP_SCHEDULED";
+        if (value.contains("OUT_FOR_PICKUP")) return "OUT_FOR_PICKUP";
+        if (value.contains("READYFORRECEIVE") || value.contains("READY_FOR_RECEIVE")) return "AWB_ASSIGNED";
+        if (value.contains("PICKED") || value.contains("IN_TRANSIT") || value.contains("SHIPPED")
+                || value.contains("HANDOVER_TO_COURIER")) return "IN_TRANSIT";
         if (value.contains("CANCEL")) return "CANCELLED";
-        if (value.contains("FAIL") || value.contains("ERROR") || value.contains("NDR")) return "EXCEPTION";
-        return value;
+        if (value.contains("LOST") || value.contains("UNTRACEABLE")) return "LOST";
+        if (value.contains("DESTROYED")) return "DESTROYED";
+        if (value.contains("DAMAGED")) return "DAMAGED";
+        if (value.contains("DISPOSED")) return "DISPOSED_OFF";
+        if (value.contains("FAIL") || value.contains("ERROR") || value.contains("EXCEPTION")
+                || value.contains("NDR") || value.contains("DELAY") || value.contains("MISROUTED")
+                || value.contains("ISSUE_RELATED")) return "EXCEPTION";
+        return value.isBlank() ? "UNKNOWN" : value;
+    }
+
+    private static List<TrackingEvent> trackingEvents(JsonNode tracking) {
+        JsonNode activities = tracking.path("shipment_track_activities");
+        if (!activities.isArray()) activities = tracking.path("scans");
+        var events = new ArrayList<TrackingEvent>();
+        if (activities.isArray()) {
+            for (JsonNode activity : activities) {
+                String status = text(activity, "status", "sr-status-label", "current_status", "activity");
+                if (placeholder(status)) status = text(activity, "activity", "current_status");
+                if (status == null) continue;
+                events.add(new TrackingEvent(status, meaningful(text(activity, "sr-status", "status_code")),
+                        meaningful(text(activity, "activity", "message")),
+                        meaningful(text(activity, "location", "current_city")),
+                        instant(text(activity, "date", "timestamp", "current_timestamp")), activity));
+            }
+        }
+        events.sort(java.util.Comparator.comparing(TrackingEvent::eventAt));
+        return List.copyOf(events);
+    }
+
+    private static Instant instant(String value) {
+        if (value == null || value.isBlank()) return Instant.now();
+        try { return Instant.parse(value); } catch (DateTimeParseException ignored) { }
+        try { return OffsetDateTime.parse(value).toInstant(); } catch (DateTimeParseException ignored) { }
+        for (DateTimeFormatter formatter : List.of(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
+                DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm:ss"),
+                DateTimeFormatter.ofPattern("dd MM yyyy HH:mm:ss"))) {
+            try { return LocalDateTime.parse(value, formatter).atZone(ZoneId.of("Asia/Kolkata")).toInstant(); }
+            catch (DateTimeParseException ignored) { }
+        }
+        return Instant.now();
+    }
+    private static String meaningful(String value) { return placeholder(value) ? null : value; }
+    private static boolean placeholder(String value) {
+        return value == null || value.isBlank() || "NA".equalsIgnoreCase(value) || "N/A".equalsIgnoreCase(value);
     }
 }

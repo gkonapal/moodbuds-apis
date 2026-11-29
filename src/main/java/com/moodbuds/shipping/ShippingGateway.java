@@ -1,6 +1,7 @@
 package com.moodbuds.shipping;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +14,7 @@ public interface ShippingGateway {
                 long declaredValue, boolean reverse);
     Booking createForward(ForwardOrder order, Quote quote);
     Booking dispatchForward(String providerOrderId, String providerShipmentId, Quote quote);
+    Booking lookupForward(String providerOrderId);
     Booking bookReverse(ReverseOrder order, Quote quote);
     Tracking track(String awbCode);
     boolean mockMode();
@@ -32,6 +34,8 @@ public interface ShippingGateway {
                    String courierName, String awbCode, String status, String pickupStatus,
                    String trackingUrl, LocalDate estimatedPickupDate,
                    LocalDate estimatedDeliveryDate, long charge, JsonNode raw) {}
+    record TrackingEvent(String providerStatus, String providerStatusCode, String message,
+                         String location, Instant eventAt, JsonNode raw) {}
     record Tracking(String providerStatus, String normalizedStatus, String message, String location,
-                    LocalDate estimatedDeliveryDate, JsonNode raw) {}
+                    LocalDate estimatedDeliveryDate, List<TrackingEvent> events, JsonNode raw) {}
 }

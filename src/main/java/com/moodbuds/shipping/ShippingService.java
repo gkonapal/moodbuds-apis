@@ -8,6 +8,11 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -151,6 +156,13 @@ public class ShippingService {
             createForward(orderId);
             existing = shipmentFor(orderId, null, "FORWARD", true);
         }
+        if (existing.providerOrderId() != null) {
+            ShippingGateway.Booking recovered = gateway.lookupForward(existing.providerOrderId());
+            if (recovered != null && recovered.awbCode() != null) {
+                applyBooking(existing.id(), recovered);
+                return response(requireShipment(existing.id()));
+            }
+        }
         ShippingGateway.Quote providerQuote = forwardQuote(order);
         ShippingGateway.Booking booking = gateway.dispatchForward(existing.providerOrderId(),
                 existing.providerShipmentId(), providerQuote);
@@ -251,6 +263,10 @@ public class ShippingService {
         return row == null ? null : response(row);
     }
 
+    public ShipmentResponse byId(long shipmentId) {
+        return response(requireShipment(shipmentId));
+    }
+
     @Transactional
     public ShipmentResponse mockUpdate(long shipmentId, MockShipmentUpdateRequest request) {
         if (!gateway.mockMode()) throw new ApiException(HttpStatus.NOT_FOUND, "MOCK_SHIPPING_DISABLED",
@@ -293,20 +309,75 @@ public class ShippingService {
             return;
         }
         String normalized = ShiprocketGateway.normalize(providerStatus);
-        Instant eventAt = Instant.now();
-        String key = eventKey(awb + "|" + providerStatus + "|" + payload.path("timestamp").asText("") + "|" + rawBody.hashCode());
-        int inserted = addEvent(row.id(), key, providerStatus, normalized,
-                first(payload, "activity", "message"), first(payload, "current_city", "location"), eventAt, rawBody);
-        if (inserted == 0) return;
+        int inserted = 0;
+        JsonNode scans = payload.path("scans");
+        if (scans.isArray() && !scans.isEmpty()) {
+            for (JsonNode scan : scans) {
+                String scanStatus = first(scan, "status", "sr-status-label", "current_status", "activity");
+                if (placeholder(scanStatus)) scanStatus = first(scan, "activity", "current_status");
+                if (scanStatus == null) continue;
+                inserted += addTrackingEvent(row.id(), awb, scanStatus,
+                        meaningful(first(scan, "sr-status", "status_code")),
+                        meaningful(first(scan, "activity", "message")),
+                        meaningful(first(scan, "location", "current_city")),
+                        parseInstant(first(scan, "date", "timestamp", "current_timestamp")), json(scan));
+            }
+        } else {
+            inserted = addTrackingEvent(row.id(), awb, providerStatus,
+                    first(payload, "current_status_id", "shipment_status_id", "status_code"),
+                    first(payload, "activity", "message"), first(payload, "current_city", "location"),
+                    parseInstant(first(payload, "current_timestamp", "timestamp", "updated_at")), rawBody);
+        }
         LocalDate eta = parseDate(first(payload, "etd", "estimated_delivery_date"));
         jdbc.sql("""
-                UPDATE shipments SET status=:status,last_location=:location,
+                UPDATE shipments SET status=:status,
+                    pickup_status=CASE WHEN :status IN ('PICKUP_SCHEDULED','OUT_FOR_PICKUP','IN_TRANSIT',
+                        'OUT_FOR_DELIVERY','DELIVERED') THEN 'SCHEDULED' ELSE pickup_status END,
+                    last_location=:location,
                     estimated_delivery_date=COALESCE(:eta,estimated_delivery_date),provider_response=:payload,
-                    updated_at=UTC_TIMESTAMP() WHERE id=:id
+                    last_reconciled_at=UTC_TIMESTAMP(),reconciliation_failure_count=0,
+                    last_reconcile_error=NULL,updated_at=UTC_TIMESTAMP() WHERE id=:id
                 """).param("status", normalized).param("location", first(payload, "current_city", "location"))
                 .param("eta", eta, Types.DATE).param("payload", rawBody).param("id", row.id()).update();
-        syncBusinessStatus(row.orderId(), row.returnRequestId(), row.direction(), normalized,
-                first(payload, "activity", "message"));
+        if (inserted > 0) syncBusinessStatus(row.orderId(), row.returnRequestId(), row.direction(), normalized,
+                    first(payload, "activity", "message"));
+    }
+
+    @Transactional
+    public ShipmentResponse applyTracking(long shipmentId, ShippingGateway.Tracking tracking) {
+        ShipmentRow row = requireShipment(shipmentId);
+        if (row.awbCode() == null) throw new ApiException(HttpStatus.CONFLICT,
+                "SHIPMENT_AWB_MISSING", "Shipment cannot be reconciled until an AWB is assigned");
+        int inserted = 0;
+        for (ShippingGateway.TrackingEvent event : tracking.events()) {
+            inserted += addTrackingEvent(row.id(), row.awbCode(), event.providerStatus(),
+                    event.providerStatusCode(), event.message(), event.location(), event.eventAt(), json(event.raw()));
+        }
+        String normalized = ShiprocketGateway.normalize(tracking.providerStatus());
+        jdbc.sql("""
+                UPDATE shipments SET status=:status,
+                    pickup_status=CASE WHEN :status IN ('PICKUP_SCHEDULED','OUT_FOR_PICKUP','IN_TRANSIT',
+                        'OUT_FOR_DELIVERY','DELIVERED') THEN 'SCHEDULED' ELSE pickup_status END,
+                    last_location=COALESCE(:location,last_location),
+                    estimated_delivery_date=COALESCE(:eta,estimated_delivery_date),provider_response=:payload,
+                    last_reconciled_at=UTC_TIMESTAMP(),reconciliation_failure_count=0,
+                    last_reconcile_error=NULL,updated_at=UTC_TIMESTAMP() WHERE id=:id
+                """).param("status", normalized).param("location", tracking.location())
+                .param("eta", tracking.estimatedDeliveryDate(), Types.DATE).param("payload", json(tracking.raw()))
+                .param("id", row.id()).update();
+        if (inserted > 0 || !normalized.equals(row.status())) {
+            syncBusinessStatus(row.orderId(), row.returnRequestId(), row.direction(), normalized, tracking.message());
+        }
+        return response(requireShipment(row.id()));
+    }
+
+    private int addTrackingEvent(long shipmentId, String awb, String providerStatus, String statusCode,
+                                 String message, String location, Instant eventAt, String payload) {
+        Instant occurredAt = eventAt == null ? Instant.now() : eventAt;
+        String key = eventKey(String.join("|", awb, safe(statusCode), safe(providerStatus),
+                occurredAt.toString(), safe(location)));
+        return addEvent(shipmentId, key, providerStatus, ShiprocketGateway.normalize(providerStatus),
+                message, location, occurredAt, payload);
     }
 
     private int addEvent(long shipmentId, String key, String providerStatus, String normalized, String message,
@@ -329,7 +400,7 @@ public class ShippingService {
                 default -> null;
             };
             if (target != null) advanceOrder(orderId, target, message == null ? "Updated by shipping provider" : message);
-        } else if (returnId != null && "DELIVERED".equals(status)) {
+        } else if (returnId != null && ("DELIVERED".equals(status) || "RETURN_DELIVERED".equals(status))) {
             String current = jdbc.sql("SELECT status FROM return_requests WHERE id=:id FOR UPDATE")
                     .param("id", returnId).query(String.class).single();
             if ("PICKUP_SCHEDULED".equals(current)) {
@@ -383,16 +454,21 @@ public class ShippingService {
 
     private void applyBooking(long shipmentId, ShippingGateway.Booking booking) {
         jdbc.sql("""
-                UPDATE shipments SET provider_order_id=:providerOrderId,provider_shipment_id=:providerShipmentId,
-                    courier_company_id=:courierId,courier_name=:courier,awb_code=:awb,status=:status,
+                UPDATE shipments SET provider_order_id=COALESCE(:providerOrderId,provider_order_id),
+                    provider_shipment_id=COALESCE(:providerShipmentId,provider_shipment_id),
+                    courier_company_id=COALESCE(:courierId,courier_company_id),
+                    courier_name=COALESCE(:courier,courier_name),awb_code=COALESCE(:awb,awb_code),status=:status,
                     pickup_status=:pickupStatus,tracking_url=:trackingUrl,shipping_charge=:charge,
                     estimated_pickup_date=:pickupDate,estimated_delivery_date=:deliveryDate,
-                    failure_code=NULL,failure_description=NULL,provider_response=:response,updated_at=UTC_TIMESTAMP()
+                    failure_code=NULL,failure_description=NULL,provider_response=:response,
+                    next_reconcile_at=CASE WHEN :awb IS NULL THEN NULL ELSE UTC_TIMESTAMP() END,
+                    reconciliation_failure_count=0,last_reconcile_error=NULL,updated_at=UTC_TIMESTAMP()
                 WHERE id=:id
                 """).param("providerOrderId", booking.providerOrderId()).param("providerShipmentId", booking.providerShipmentId())
                 .param("courierId", booking.courierCompanyId()).param("courier", booking.courierName())
                 .param("awb", booking.awbCode()).param("status", booking.status()).param("pickupStatus", booking.pickupStatus())
-                .param("trackingUrl", booking.trackingUrl()).param("charge", booking.charge())
+                .param("trackingUrl", booking.trackingUrl()).param("charge", booking.charge() > 0
+                        ? booking.charge() : requireShipment(shipmentId).shippingCharge())
                 .param("pickupDate", booking.estimatedPickupDate(), Types.DATE)
                 .param("deliveryDate", booking.estimatedDeliveryDate(), Types.DATE)
                 .param("response", json(booking.raw())).param("id", shipmentId).update();
@@ -594,7 +670,8 @@ public class ShippingService {
                 rs.getString("status"), rs.getString("pickup_status"), rs.getString("tracking_url"),
                 rs.getLong("shipping_charge"), nullableDate(rs, "estimated_pickup_date"),
                 nullableDate(rs, "estimated_delivery_date"), rs.getString("last_location"),
-                rs.getString("failure_description"), rs.getTimestamp("created_at").toInstant(),
+                rs.getString("failure_description"), nullableInstant(rs, "last_reconciled_at"),
+                rs.getString("last_reconcile_error"), rs.getTimestamp("created_at").toInstant(),
                 rs.getTimestamp("updated_at").toInstant());
     }
 
@@ -608,7 +685,8 @@ public class ShippingService {
         return new ShipmentResponse(row.id(), row.orderNumber(), row.returnRequestId(), row.direction(), row.provider(),
                 row.providerOrderId(), row.providerShipmentId(), row.courierName(), row.awbCode(), row.status(),
                 row.pickupStatus(), row.trackingUrl(), row.shippingCharge(), row.estimatedPickupDate(),
-                row.estimatedDeliveryDate(), row.lastLocation(), row.failureDescription(), events,
+                row.estimatedDeliveryDate(), row.lastLocation(), row.failureDescription(),
+                row.lastReconciledAt(), row.lastReconcileError(), events,
                 row.createdAt(), row.updatedAt());
     }
 
@@ -638,6 +716,23 @@ public class ShippingService {
         try { return LocalDate.parse(value.substring(0, Math.min(10, value.length()))); }
         catch (RuntimeException ignored) { return null; }
     }
+    private static Instant parseInstant(String value) {
+        if (value == null || value.isBlank()) return Instant.now();
+        try { return Instant.parse(value); } catch (DateTimeParseException ignored) { }
+        try { return OffsetDateTime.parse(value).toInstant(); } catch (DateTimeParseException ignored) { }
+        for (DateTimeFormatter formatter : List.of(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
+                DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm:ss"),
+                DateTimeFormatter.ofPattern("dd MM yyyy HH:mm:ss"))) {
+            try { return LocalDateTime.parse(value, formatter).atZone(ZoneId.of("Asia/Kolkata")).toInstant(); }
+            catch (DateTimeParseException ignored) { }
+        }
+        return Instant.now();
+    }
+    private static String safe(String value) { return value == null ? "" : value; }
+    private static String meaningful(String value) { return placeholder(value) ? null : value; }
+    private static boolean placeholder(String value) {
+        return value == null || value.isBlank() || "NA".equalsIgnoreCase(value) || "N/A".equalsIgnoreCase(value);
+    }
     private static String eventKey(String value) {
         try {
             return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
@@ -651,6 +746,9 @@ public class ShippingService {
     }
     private static LocalDate nullableDate(ResultSet rs, String field) throws SQLException {
         var date = rs.getDate(field); return date == null ? null : date.toLocalDate();
+    }
+    private static Instant nullableInstant(ResultSet rs, String field) throws SQLException {
+        var timestamp = rs.getTimestamp(field); return timestamp == null ? null : timestamp.toInstant();
     }
 
     private record PackageRow(int weightGrams, BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm) {}
@@ -668,5 +766,6 @@ public class ShippingService {
                                String awbCode, String status, String pickupStatus, String trackingUrl,
                                long shippingCharge, LocalDate estimatedPickupDate,
                                LocalDate estimatedDeliveryDate, String lastLocation,
-                               String failureDescription, Instant createdAt, Instant updatedAt) {}
+                               String failureDescription, Instant lastReconciledAt,
+                               String lastReconcileError, Instant createdAt, Instant updatedAt) {}
 }
