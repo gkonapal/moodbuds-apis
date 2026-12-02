@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7eef1">
+  <meta name="description" content="MoodBuds is coming soon. Discover fashion curated around how you feel. Wear your mood.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://moodbuds.in/">
+  <meta property="og:title" content="MoodBuds — Wear Your Mood">
+  <meta property="og:description" content="A new mood-first way to discover fashion is coming soon.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="MoodBuds — Wear Your Mood">
+  <meta name="twitter:description" content="A new mood-first way to discover fashion is coming soon.">
+  <title>MoodBuds — Wear Your Mood</title>
+  <style>
+    :root {
+      --ink: #17131d;
+      --paper: #f8f2f4;
+      --accent: #c9748a;
+      --accent-soft: #efcbd4;
+      --accent-dark: #79384a;
+      --line: rgba(23, 19, 29, 0.14);
+      --serif: Georgia, "Times New Roman", serif;
+      --sans: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    html { min-width: 320px; background: var(--paper); }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 78% 18%, color-mix(in srgb, var(--accent-soft) 55%, transparent), transparent 31rem),
+        linear-gradient(120deg, #fff 0%, var(--paper) 46%, #f2e8eb 100%);
+      font-family: var(--sans);
+      transition: background 650ms ease;
+      overflow-x: hidden;
+    }
+
+    button, a { font: inherit; }
+
+    button:focus-visible, a:focus-visible {
+      outline: 3px solid color-mix(in srgb, var(--accent) 68%, white);
+      outline-offset: 4px;
+    }
+
+    .noise {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      pointer-events: none;
+      opacity: 0.18;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.08'/%3E%3C/svg%3E");
+    }
+
+    .page {
+      position: relative;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      width: min(1440px, 100%);
+      min-height: 100vh;
+      margin: 0 auto;
+      padding: 0 clamp(20px, 4vw, 64px);
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 88px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .brand {
+      color: var(--ink);
+      font: 900 clamp(1.5rem, 2.4vw, 2rem)/1 var(--serif);
+      letter-spacing: -0.045em;
+      text-decoration: none;
+    }
+
+    .brand em { color: var(--accent); font-weight: 400; }
+
+    .launch-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 38px;
+      padding: 0 16px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.52);
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      backdrop-filter: blur(10px);
+    }
+
+    .launch-tag::before {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 14%, transparent);
+      content: "";
+      animation: pulse 2.4s ease-in-out infinite;
+    }
+
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1.04fr) minmax(360px, 0.96fr);
+      align-items: center;
+      gap: clamp(44px, 7vw, 112px);
+      padding: clamp(48px, 7vh, 92px) 0;
+    }
+
+    .eyebrow {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin: 0 0 24px;
+      color: var(--accent-dark);
+      font-size: 0.75rem;
+      font-weight: 800;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+    }
+
+    .eyebrow::before { width: 42px; height: 1px; background: currentColor; content: ""; }
+
+    h1 {
+      max-width: 760px;
+      margin: 0;
+      font: 500 clamp(3.65rem, 7.2vw, 7.6rem)/0.86 var(--serif);
+      letter-spacing: -0.07em;
+    }
+
+    h1 span { display: block; color: var(--accent); font-style: italic; font-weight: 400; }
+
+    .intro {
+      max-width: 610px;
+      margin: 32px 0 0;
+      color: #5c535d;
+      font-size: clamp(1rem, 1.3vw, 1.2rem);
+      line-height: 1.75;
+    }
+
+    .prompt {
+      margin: 40px 0 14px;
+      font-size: 0.74rem;
+      font-weight: 800;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+    }
+
+    .mood-list { display: flex; flex-wrap: wrap; gap: 9px; }
+
+    .mood {
+      min-height: 44px;
+      padding: 0 18px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: var(--ink);
+      background: rgba(255, 255, 255, 0.5);
+      cursor: pointer;
+      font-size: 0.76rem;
+      font-weight: 750;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      transition: color 180ms ease, background 180ms ease, border-color 180ms ease, transform 180ms ease;
+    }
+
+    .mood:hover { transform: translateY(-2px); border-color: var(--accent); }
+    .mood[aria-pressed="true"] { color: #fff; border-color: var(--accent-dark); background: var(--accent-dark); }
+
+    .actions { display: flex; align-items: center; gap: 22px; margin-top: 38px; }
+
+    .share {
+      min-height: 50px;
+      padding: 0 24px;
+      border: 1px solid var(--ink);
+      color: #fff;
+      background: var(--ink);
+      cursor: pointer;
+      font-size: 0.77rem;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      transition: color 180ms ease, background 180ms ease, transform 180ms ease;
+    }
+
+    .share:hover { color: var(--ink); background: transparent; transform: translateY(-2px); }
+    .share-status { min-height: 1.3em; color: #766c76; font-size: 0.82rem; }
+
+    .visual-wrap { position: relative; display: grid; place-items: center; min-height: 590px; }
+
+    .orbit {
+      position: absolute;
+      width: min(34vw, 490px);
+      aspect-ratio: 1;
+      border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
+      border-radius: 50%;
+      animation: rotate 24s linear infinite;
+    }
+
+    .orbit::before, .orbit::after {
+      position: absolute;
+      width: 12px;
+      height: 12px;
+      border: 5px solid var(--paper);
+      border-radius: 50%;
+      background: var(--accent);
+      content: "";
+    }
+
+    .orbit::before { top: 10%; left: 18%; }
+    .orbit::after { right: 7%; bottom: 23%; width: 7px; height: 7px; }
+
+    .poster {
+      position: relative;
+      width: min(32vw, 430px);
+      min-width: 350px;
+      aspect-ratio: 0.75;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.72);
+      background:
+        linear-gradient(154deg, rgba(255,255,255,.74), rgba(255,255,255,.12)),
+        var(--accent-soft);
+      box-shadow: 0 32px 90px rgba(65, 38, 48, 0.17);
+      transform: rotate(2.2deg);
+      transition: background 550ms ease, transform 550ms ease;
+    }
+
+    .poster:hover { transform: rotate(0deg) translateY(-5px); }
+
+    .poster-index, .poster-note {
+      position: absolute;
+      z-index: 3;
+      top: 25px;
+      font-size: 0.67rem;
+      font-weight: 800;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+    }
+
+    .poster-index { left: 25px; }
+    .poster-note { right: 25px; }
+
+    .sun {
+      position: absolute;
+      top: 17%;
+      right: -8%;
+      width: 68%;
+      aspect-ratio: 1;
+      border-radius: 50%;
+      background: color-mix(in srgb, var(--accent) 58%, white);
+      filter: blur(1px);
+      transition: background 550ms ease;
+    }
+
+    .silhouette {
+      position: absolute;
+      z-index: 2;
+      right: 10%;
+      bottom: -7%;
+      width: 82%;
+      height: 72%;
+      filter: drop-shadow(0 22px 18px rgba(22, 15, 25, 0.18));
+      transition: transform 550ms cubic-bezier(.2,.8,.2,1);
+    }
+
+    .poster:hover .silhouette { transform: scale(1.035) translateY(-4px); }
+    .garment { fill: var(--accent-dark); transition: fill 550ms ease; }
+    .garment-detail { fill: none; stroke: color-mix(in srgb, var(--accent-soft) 54%, white); stroke-width: 2; opacity: 0.72; }
+
+    .poster-copy { position: absolute; z-index: 4; left: 25px; bottom: 24px; }
+    .poster-copy small { display: block; margin-bottom: 3px; font-size: 0.63rem; font-weight: 800; letter-spacing: 0.2em; text-transform: uppercase; }
+    .poster-copy strong { font: italic 500 clamp(2.6rem, 4.4vw, 4.8rem)/0.92 var(--serif); letter-spacing: -0.055em; }
+
+    .stamp {
+      position: absolute;
+      z-index: 5;
+      right: -30px;
+      bottom: 70px;
+      display: grid;
+      place-items: center;
+      width: 112px;
+      aspect-ratio: 1;
+      border: 1px solid var(--ink);
+      border-radius: 50%;
+      background: var(--paper);
+      font-size: 0.65rem;
+      font-weight: 850;
+      letter-spacing: 0.12em;
+      line-height: 1.55;
+      text-align: center;
+      text-transform: uppercase;
+      transform: rotate(-10deg);
+    }
+
+    .footer {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 24px;
+      min-height: 82px;
+      border-top: 1px solid var(--line);
+      color: #766c76;
+      font-size: 0.72rem;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+    }
+
+    .footer strong { color: var(--ink); }
+    .footer-moods { display: flex; align-items: center; justify-content: center; gap: 13px; }
+    .footer-moods i { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+    .footer-domain { justify-self: end; color: inherit; text-decoration: none; }
+    .footer-domain:hover { color: var(--ink); }
+
+    @keyframes pulse { 50% { transform: scale(0.72); opacity: 0.58; } }
+    @keyframes rotate { to { transform: rotate(360deg); } }
+
+    @media (max-width: 920px) {
+      .hero { grid-template-columns: 1fr; gap: 40px; padding-top: 64px; }
+      .copy { position: relative; z-index: 2; }
+      h1 { max-width: 800px; }
+      .visual-wrap { min-height: 520px; }
+      .orbit { width: min(76vw, 470px); }
+      .poster { width: min(72vw, 420px); }
+    }
+
+    @media (max-width: 620px) {
+      .page { padding-inline: 18px; }
+      .topbar { min-height: 72px; }
+      .launch-tag { padding-inline: 12px; font-size: 0.64rem; letter-spacing: 0.1em; }
+      .hero { padding: 48px 0 56px; }
+      h1 { font-size: clamp(3.25rem, 17vw, 5.2rem); }
+      .intro { margin-top: 25px; }
+      .actions { align-items: flex-start; flex-direction: column; gap: 11px; }
+      .share { width: 100%; }
+      .visual-wrap { min-height: 450px; }
+      .poster { width: calc(100% - 28px); min-width: 0; }
+      .stamp { right: -5px; bottom: 42px; width: 90px; font-size: 0.55rem; }
+      .footer { grid-template-columns: 1fr auto; min-height: 90px; }
+      .footer-moods { display: none; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="noise" aria-hidden="true"></div>
+  <main class="page">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="MoodBuds home">Mood<em>Buds</em></a>
+      <span class="launch-tag">Launching soon</span>
+    </header>
+
+    <section class="hero" aria-labelledby="headline">
+      <div class="copy">
+        <p class="eyebrow">A new way to discover fashion</p>
+        <h1 id="headline">Don't just get dressed. <span>Wear your mood.</span></h1>
+        <p class="intro">Your style changes with the way you feel. MoodBuds is creating a more personal way to shop—curated around your energy, your moment and every version of you.</p>
+
+        <p class="prompt">How are you feeling today?</p>
+        <div class="mood-list" aria-label="Choose a mood">
+          <button class="mood" type="button" aria-pressed="false" data-mood="Happy" data-accent="#e0a116" data-soft="#f7df91" data-dark="#79510c">Happy</button>
+          <button class="mood" type="button" aria-pressed="true" data-mood="Confident" data-accent="#c9748a" data-soft="#efcbd4" data-dark="#79384a">Confident</button>
+          <button class="mood" type="button" aria-pressed="false" data-mood="Cool" data-accent="#4e86a4" data-soft="#c2dce8" data-dark="#214c65">Cool</button>
+          <button class="mood" type="button" aria-pressed="false" data-mood="Romantic" data-accent="#c75f73" data-soft="#f0bfc9" data-dark="#7f2639">Romantic</button>
+        </div>
+
+        <div class="actions">
+          <button class="share" id="share" type="button">Share the mood</button>
+          <span class="share-status" id="share-status" role="status" aria-live="polite">Something expressive is taking shape.</span>
+        </div>
+      </div>
+
+      <div class="visual-wrap" aria-label="MoodBuds confident mood fashion artwork">
+        <div class="orbit" aria-hidden="true"></div>
+        <article class="poster">
+          <span class="poster-index">Mood edit · 01</span>
+          <span class="poster-note">Coming soon</span>
+          <div class="sun" aria-hidden="true"></div>
+          <svg class="silhouette" viewBox="0 0 360 410" aria-hidden="true">
+            <path class="garment" d="M139 33c10 12 25 19 41 19s31-7 41-19l55 31-28 89-30-13 20 253H122l20-253-30 13-28-89 55-31Z"/>
+            <path class="garment-detail" d="M139 35l41 81 41-81M180 116v270M142 142l-25 232M218 142l25 232M150 55l30 61-39 37M210 55l-30 61 39 37"/>
+            <path class="garment-detail" d="M155 171h50v56h-50z" opacity=".38"/>
+          </svg>
+          <div class="poster-copy">
+            <small>Today I feel</small>
+            <strong id="mood-name">Confident</strong>
+          </div>
+        </article>
+        <span class="stamp" aria-hidden="true">Mood-first<br>fashion<br>2026</span>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>© 2026 <strong>MoodBuds</strong></span>
+      <span class="footer-moods"><span>Feel it</span><i></i><span>Find it</span><i></i><span>Wear it</span></span>
+      <a class="footer-domain" href="https://moodbuds.in">moodbuds.in</a>
+    </footer>
+  </main>
+
+  <script>
+    const root = document.documentElement;
+    const moodName = document.querySelector('#mood-name');
+    const visual = document.querySelector('.visual-wrap');
+    const moods = [...document.querySelectorAll('.mood')];
+    const shareButton = document.querySelector('#share');
+    const shareStatus = document.querySelector('#share-status');
+
+    moods.forEach((button) => {
+      button.addEventListener('click', () => {
+        moods.forEach((item) => item.setAttribute('aria-pressed', String(item === button)));
+        root.style.setProperty('--accent', button.dataset.accent);
+        root.style.setProperty('--accent-soft', button.dataset.soft);
+        root.style.setProperty('--accent-dark', button.dataset.dark);
+        moodName.textContent = button.dataset.mood;
+        visual.setAttribute('aria-label', `MoodBuds ${button.dataset.mood.toLowerCase()} mood fashion artwork`);
+      });
+    });
+
+    shareButton.addEventListener('click', async () => {
+      const shareData = {
+        title: 'MoodBuds — Wear Your Mood',
+        text: 'Something expressive is coming. Discover fashion curated around how you feel.',
+        url: 'https://moodbuds.in/'
+      };
+
+      try {
+        if (navigator.share) {
+          await navigator.share(shareData);
+          shareStatus.textContent = 'Thanks for sharing the mood.';
+        } else {
+          await navigator.clipboard.writeText(shareData.url);
+          shareStatus.textContent = 'Launch link copied to your clipboard.';
+        }
+      } catch (error) {
+        if (error.name !== 'AbortError') shareStatus.textContent = 'Visit moodbuds.in and share it your way.';
+      }
+    });
+  </script>
+</body>
+</html>

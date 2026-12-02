@@ -10,3 +10,6 @@ application-local.yml
 application-local.yaml
 hs_err_pid*
 .m2/ 
+deploy/.env.production
+deploy/artifacts/
+deploy/backend/moodbuds-api.jar
